@@ -121,13 +121,6 @@ jobs:
                   }
                   for label, values in samples.items()
               }
-              cdn_ms = medians["CDN"]["total"] * 1000
-              neon_ms = medians["Neon"]["total"] * 1000
-              diff = neon_ms - cdn_ms
-              result = f"CDN {abs(diff):.1f} ms faster" if diff > 0 else f"Neon {abs(diff):.1f} ms faster"
-              if abs(diff) < 1:
-                  result = "Effectively tied"
-
               hit_count = sum(
                   item["headers"].get("cf-cache-status", "").upper() == "HIT"
                   for item in samples["Cloudflare CDN"]
