@@ -1,28 +1,17 @@
-name: Compare site and CDN speed
+name: Benchmark CDN delivery
 
 on:
-  workflow_run:
-    workflows:
-      - Publish assets to Neon
-    types:
-      - completed
-    branches:
-      - main
   workflow_dispatch:
-    inputs:
-      file:
-        description: "Optional root-level JavaScript filename to test"
-        required: false
-        type: string
-  schedule:
-    - cron: "17 * * * *"
   push:
     branches:
       - main
     paths:
       - ".github/workflows/compare-speed.yml"
+      - "assets/*.js"
       - "worker/**"
       - "wrangler.jsonc"
+  schedule:
+    - cron: "37 * * * *"
 
 permissions:
   contents: read
@@ -32,317 +21,139 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  compare:
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+  benchmark:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the published CDN commit
+      - name: Check out CDN assets
         uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 2
 
-      - name: Check out the 360 source
-        uses: actions/checkout@v5
-        with:
-          repository: 360DigitalCo/360
-          ref: master
-          path: origin
-          persist-credentials: false
-
-      - name: Verify assets and compare delivery speed
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PUBLISHED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          REQUESTED_FILE: ${{ github.event.inputs.file || '' }}
+      - name: Benchmark Cloudflare CDN against Neon origin
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib
-          import os
           import re
           import statistics
           import subprocess
           import tempfile
           import uuid
-          from pathlib import Path, PurePosixPath
+          from pathlib import Path
           from urllib.parse import urlencode
 
-          event_name = os.environ["EVENT_NAME"]
-          published_sha = os.environ["PUBLISHED_SHA"]
-          requested_file = os.environ.get("REQUESTED_FILE", "").strip()
+          CDN = "https://cdn.360-search.com"
+          NEON = "https://br-jolly-term-aynwidb9.storage.c-5.us-east-2.aws.neon.tech/360-public-assets"
+          assets = sorted(Path("assets").glob("*.js"))
+          if not assets:
+              raise SystemExit("No root-level JavaScript assets found.")
 
-          if requested_file:
-              if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*[.]js", requested_file) or ".." in requested_file:
-                  raise SystemExit("Enter a plain JavaScript filename such as ai.js.")
-              candidates = [requested_file]
-          elif event_name == "workflow_run":
-              changed = subprocess.run(
-                  ["git", "diff", "--name-only", f"{published_sha}^", published_sha, "--", "assets"],
-                  check=True,
-                  capture_output=True,
-                  text=True,
-              ).stdout.splitlines()
-              candidates = [
-                  PurePosixPath(path).name
-                  for path in changed
-                  if PurePosixPath(path).parent == PurePosixPath("assets")
-                  and path.lower().endswith(".js")
-              ]
-              if not candidates:
-                  candidates = [path.name for path in sorted(Path("assets").glob("*.js"))]
-          else:
-              candidates = [path.name for path in sorted(Path("assets").glob("*.js"))]
-
-          files = []
-          skipped = []
-
-          for filename in dict.fromkeys(candidates):
-              cdn_file = Path("assets") / filename
-              source_file = Path("origin/assets/js") / filename
-
-              if not cdn_file.is_file() or not source_file.is_file():
-                  skipped.append(f"{filename}: no matching file in both repositories")
-                  continue
-
-              cdn_hash = hashlib.sha256(cdn_file.read_bytes()).hexdigest()
-              source_hash = hashlib.sha256(source_file.read_bytes()).hexdigest()
-
-              if cdn_hash != source_hash:
-                  skipped.append(f"{filename}: CDN repository copy differs from the current 360 source")
-                  continue
-
-              files.append((filename, cdn_file, source_file, cdn_hash))
-
-          def parse_headers(path):
-              content = Path(path).read_text(encoding="iso-8859-1")
-              blocks = re.split(r"\r?\n\r?\n", content)
-              final_block = next(
-                  (block for block in reversed(blocks) if block.startswith("HTTP/")),
-                  "",
-              )
-              headers = {}
-              for line in final_block.splitlines()[1:]:
+          def headers_from(path):
+              raw = Path(path).read_text(encoding="iso-8859-1")
+              blocks = re.split(r"\\r?\\n\\r?\\n", raw)
+              block = next((part for part in reversed(blocks) if part.startswith("HTTP/")), "")
+              result = {}
+              for line in block.splitlines()[1:]:
                   if ":" in line:
-                      name, value = line.split(":", 1)
-                      headers[name.strip().lower()] = value.strip()
-              return headers
+                      key, value = line.split(":", 1)
+                      result[key.strip().lower()] = value.strip()
+              return result
 
-          def request(url, body_path=None, extra_args=()):
-              with tempfile.NamedTemporaryFile(prefix="cdn-headers-", delete=False) as header_file:
-                  header_path = header_file.name
-
-              output_path = str(body_path) if body_path else os.devnull
+          def request(url, output=None):
+              with tempfile.NamedTemporaryFile(delete=False) as header:
+                  header_path = header.name
               command = [
-                  "curl",
-                  "--silent",
-                  "--show-error",
-                  "--location",
-                  "--fail",
-                  "--compressed",
-                  "--connect-timeout", "10",
-                  "--max-time", "90",
-                  "--dump-header", header_path,
-                  "--output", output_path,
+                  "curl", "--silent", "--show-error", "--location", "--fail",
+                  "--connect-timeout", "10", "--max-time", "90",
+                  "--dump-header", header_path, "--output", str(output) if output else "/dev/null",
                   "--write-out",
-                  "%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{size_download}|%{remote_ip}|%{http_version}",
-                  *extra_args,
+                  "%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{size_download}|%{http_version}",
                   url,
               ]
-
               try:
                   result = subprocess.run(command, capture_output=True, text=True)
-                  if result.returncode != 0:
-                      raise RuntimeError(
-                          f"Request failed for {url}: {result.stderr.strip() or result.returncode}"
-                      )
-
+                  if result.returncode:
+                      raise RuntimeError(result.stderr.strip() or f"curl exited {result.returncode}")
                   values = result.stdout.strip().split("|")
-                  if len(values) != 9:
-                      raise RuntimeError(f"Unexpected curl metrics for {url}: {result.stdout!r}")
-
-                  status, dns, connect, tls, ttfb, total, size, remote_ip, http_version = values
-                  if not status.startswith("2"):
-                      raise RuntimeError(f"{url} returned HTTP {status}")
-
+                  if len(values) != 8 or not values[0].startswith("2"):
+                      raise RuntimeError(f"Unexpected response from {url}: {result.stdout}")
+                  status, dns, tcp, tls, ttfb, total, size, version = values
                   return {
-                      "status": int(status),
-                      "dns": float(dns),
-                      "connect": float(connect),
-                      "tls": float(tls),
-                      "ttfb": float(ttfb),
-                      "total": float(total),
-                      "size": int(float(size)),
-                      "remote_ip": remote_ip,
-                      "http_version": http_version,
-                      "headers": parse_headers(header_path),
+                      "dns": float(dns), "tcp": float(tcp), "tls": float(tls),
+                      "ttfb": float(ttfb), "total": float(total),
+                      "size": int(float(size)), "version": version,
+                      "headers": headers_from(header_path),
                   }
               finally:
-                  try:
-                      os.unlink(header_path)
-                  except FileNotFoundError:
-                      pass
+                  Path(header_path).unlink(missing_ok=True)
 
-          summary = [
-              "# 360 CDN delivery report",
-              "",
-              f"Triggered by: `{event_name}`",
-              f"Published commit: `{published_sha}`",
-              "",
-          ]
+          report = ["# CDN vs Neon benchmark", "", "Measurements are from this GitHub Actions runner.", ""]
+          for asset in assets:
+              name = asset.name
+              expected = hashlib.sha256(asset.read_bytes()).hexdigest()
+              urls = {"CDN": f"{CDN}/{name}", "Neon": f"{NEON}/{name}"}
+              report.extend([f"## {name}", "", f"Expected SHA-256: `{expected}`", ""])
+              with tempfile.TemporaryDirectory() as directory:
+                  for label, url in urls.items():
+                      destination = Path(directory) / f"{label}.js"
+                      first = request(url, destination)
+                      actual = hashlib.sha256(destination.read_bytes()).hexdigest()
+                      if actual != expected:
+                          raise RuntimeError(f"{label} returned wrong bytes for {name}: {actual}")
+                      report.append(
+                          f"- {label} integrity: PASS ({first['size']:,} bytes, HTTP 200, "
+                          f"HTTP/{first['version']})"
+                      )
 
-          if skipped:
-              summary.extend(["## Skipped files", ""])
-              summary.extend(f"- {item}" for item in skipped)
-              summary.append("")
-
-          if not files:
-              summary.extend([
-                  "No root-level JavaScript asset currently matches byte-for-byte in both repositories.",
-                  "No speed comparison was run.",
-                  "",
-              ])
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-                  output.write("\n".join(summary))
-              print("\n".join(summary))
-              raise SystemExit(0)
-
-          for filename, cdn_file, source_file, expected_hash in files:
-              endpoints = {
-                  "Site": f"https://360-search.com/assets/js/{filename}",
-                  "CDN": f"https://cdn.360-search.com/{filename}",
-                  "Neon": f"https://br-jolly-term-aynwidb9.storage.c-5.us-east-2.aws.neon.tech/360-public-assets/{filename}",
-              }
-
-              print(f"Checking {filename}")
-              summary.extend([f"## {filename}", ""])
-
-              first_responses = {}
-              neon_available = True
-
-              with tempfile.TemporaryDirectory(prefix="cdn-verify-") as temp_dir:
-                  for label in ("Site", "CDN", "Neon"):
-                      body_path = Path(temp_dir) / f"{label.lower()}.js"
-                      try:
-                          response = request(endpoints[label], body_path)
-                      except Exception as error:
-                          if label == "Neon":
-                              neon_available = False
-                              summary.append(f"Direct Neon diagnostic unavailable: {error}")
-                              summary.append("")
-                              continue
-                          raise
-
-                      body_hash = hashlib.sha256(body_path.read_bytes()).hexdigest()
-                      if body_hash != expected_hash:
-                          raise RuntimeError(
-                              f"{label} served different content for {filename}. "
-                              f"Expected SHA-256 {expected_hash}, received {body_hash}."
-                          )
-                      first_responses[label] = response
-
-              labels = ["Site", "CDN"] + (["Neon"] if neon_available else [])
-              warmups = {label: request(endpoints[label]) for label in labels}
+              labels = ["CDN", "Neon"]
               samples = {label: [] for label in labels}
-
-              for sample_number in range(21):
-                  order = labels[sample_number % len(labels):] + labels[:sample_number % len(labels)]
+              for index in range(25):
+                  order = labels if index % 2 == 0 else list(reversed(labels))
                   for label in order:
-                      samples[label].append(request(endpoints[label]))
+                      samples[label].append(request(urls[label]))
 
-              metrics = {
+              medians = {
                   label: {
-                      "ttfb": statistics.median(item["ttfb"] for item in entries),
-                      "total": statistics.median(item["total"] for item in entries),
-                      "dns": statistics.median(item["dns"] for item in entries),
-                      "connect": statistics.median(item["connect"] for item in entries),
-                      "tls": statistics.median(item["tls"] for item in entries),
+                      key: statistics.median(item[key] for item in values)
+                      for key in ("dns", "tcp", "tls", "ttfb", "total")
                   }
-                  for label, entries in samples.items()
+                  for label, values in samples.items()
               }
+              cdn_ms = medians["CDN"]["total"] * 1000
+              neon_ms = medians["Neon"]["total"] * 1000
+              diff = neon_ms - cdn_ms
+              result = f"CDN {abs(diff):.1f} ms faster" if diff > 0 else f"Neon {abs(diff):.1f} ms faster"
+              if abs(diff) < 1:
+                  result = "Effectively tied"
 
-              site_total = metrics["Site"]["total"]
-              cdn_total = metrics["CDN"]["total"]
-              site_ttfb = metrics["Site"]["ttfb"]
-              cdn_ttfb = metrics["CDN"]["ttfb"]
-              delta_ms = (cdn_total - site_total) * 1000
-              relative = (cdn_total - site_total) / site_total * 100 if site_total else 0
-
-              if abs(delta_ms) < 5 or abs(relative) < 3:
-                  verdict = "Effectively tied within a 5 ms / 3% tolerance"
-              elif delta_ms < 0:
-                  verdict = f"CDN is {abs(relative):.1f}% faster ({abs(delta_ms):.1f} ms)"
-              else:
-                  verdict = f"CDN is {relative:.1f}% slower ({delta_ms:.1f} ms)"
-
-              cf_statuses = [
-                  item["headers"].get("cf-cache-status", "not reported").upper()
+              hit_count = sum(
+                  item["headers"].get("cf-cache-status", "").upper() == "HIT"
                   for item in samples["CDN"]
-              ]
-              hit_count = sum(status == "HIT" for status in cf_statuses)
-
-              summary.extend([
-                  "| Warm measurement (21 alternating requests) | 360 site | 360 CDN |",
+              )
+              report.extend([
+                  "| Median across 25 alternating warm requests | Cloudflare CDN | Neon origin |",
                   "| --- | ---: | ---: |",
-                  f"| Median TTFB | {site_ttfb * 1000:.1f} ms | {cdn_ttfb * 1000:.1f} ms |",
-                  f"| Median full download | {site_total * 1000:.1f} ms | {cdn_total * 1000:.1f} ms |",
-                  f"| Median DNS | {metrics['Site']['dns'] * 1000:.1f} ms | {metrics['CDN']['dns'] * 1000:.1f} ms |",
-                  f"| Median TCP connect | {metrics['Site']['connect'] * 1000:.1f} ms | {metrics['CDN']['connect'] * 1000:.1f} ms |",
-                  f"| Median TLS | {metrics['Site']['tls'] * 1000:.1f} ms | {metrics['CDN']['tls'] * 1000:.1f} ms |",
-                  f"| HTTP version | {samples['Site'][-1]['http_version']} | {samples['CDN'][-1]['http_version']} |",
+                  *[
+                      f"| {label} | {medians['CDN'][label] * 1000:.1f} ms | {medians['Neon'][label] * 1000:.1f} ms |"
+                      for label in ("dns", "tcp", "tls", "ttfb", "total")
+                  ],
                   "",
-                  f"**Warm result:** {verdict}.",
+                  f"**Result:** {result}.",
+                  f"**Cloudflare cache:** {hit_count}/25 HIT responses.",
+                  f"**Cloudflare cache status (last sample):** `{samples['CDN'][-1]['headers'].get('cf-cache-status', 'not reported')}`.",
                   "",
-                  f"**Worker edge-cache status:** {hit_count}/21 HIT responses "
-                  f"({hit_count / len(cf_statuses) * 100:.0f}%).",
-                  f"**First CDN response:** outer cache `{first_responses['CDN']['headers'].get('cf-cache-status', 'not reported')}`, "
-                  f"Neon origin fill time `{first_responses['CDN']['headers'].get('x-360-origin-fill-ms', 'not reported')}`.",
+                  "### Unique-query probes",
                   "",
               ])
-
-              if neon_available:
-                  neon_total = metrics["Neon"]["total"]
-                  neon_ttfb = metrics["Neon"]["ttfb"]
-                  summary.extend([
-                      "| Diagnostic origin measurement | Direct Neon |",
-                      "| --- | ---: |",
-                      f"| Median TTFB | {neon_ttfb * 1000:.1f} ms |",
-                      f"| Median full download | {neon_total * 1000:.1f} ms |",
-                      "",
-                  ])
-
-              cold_samples = {"Site": [], "CDN": []}
-              for label in ("Site", "CDN"):
+              for label in labels:
+                  probes = []
                   for _ in range(3):
-                      probe = urlencode({"__360_speed_probe": uuid.uuid4().hex})
-                      cold_samples[label].append(request(f"{endpoints[label]}?{probe}"))
+                      query = urlencode({"__360_benchmark": uuid.uuid4().hex})
+                      probes.append(request(f"{urls[label]}?{query}"))
+                  median = statistics.median(item["total"] for item in probes) * 1000
+                  report.append(f"- {label}: {median:.1f} ms median across 3 unique-query requests")
+              report.append("")
 
-              site_cold = statistics.median(item["total"] for item in cold_samples["Site"])
-              cdn_cold = statistics.median(item["total"] for item in cold_samples["CDN"])
-              cdn_origin_fill = [
-                  item["headers"].get("x-360-origin-fill-ms", "not reported").upper()
-                  for item in cold_samples["CDN"]
-              ]
-              summary.extend([
-                  "| Edge-cache bypass probe (unique query per request) | 360 site | 360 CDN |",
-                  "| --- | ---: | ---: |",
-                  f"| Median full download | {site_cold * 1000:.1f} ms | {cdn_cold * 1000:.1f} ms |",
-                  "",
-                  f"**Neon origin fill time during CDN edge-cache bypass:** {', '.join(cdn_origin_fill)}.",
-                  "The unique query bypasses the outer Worker cache; the Worker strips the query before fetching the Neon object.",
-                  "",
-                  f"**Content verification:** site and CDN responses matched source SHA-256 `{expected_hash}`.",
-                  f"**CDN response encoding:** `{samples['CDN'][-1]['headers'].get('content-encoding', 'identity')}`.",
-                  f"**CDN cache headers:** `Cache-Control: {samples['CDN'][-1]['headers'].get('cache-control', 'not reported')}`; "
-                  f"`Age: {samples['CDN'][-1]['headers'].get('age', 'not reported')}`.",
-                  "",
-                  "Lower TTFB and total download time are better. The 5 ms / 3% tolerance avoids overstating tiny runner-to-runner differences.",
-                  "",
-              ])
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-              output.write("\n".join(summary))
-
-          print("\n".join(summary))
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write("\\n".join(report))
+          print("\\n".join(report))
           PY
