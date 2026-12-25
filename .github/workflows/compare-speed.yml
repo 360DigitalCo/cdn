@@ -295,7 +295,7 @@ jobs:
                   f"**Worker edge-cache status:** {hit_count}/21 HIT responses "
                   f"({hit_count / len(cf_statuses) * 100:.0f}%).",
                   f"**First CDN response:** outer cache `{first_responses['CDN']['headers'].get('cf-cache-status', 'not reported')}`, "
-                  f"Neon subrequest cache `{first_responses['CDN']['headers'].get('x-360-origin-cache-status', 'not reported')}`.",
+                  f"Neon origin fill time `{first_responses['CDN']['headers'].get('x-360-origin-fill-ms', 'not reported')}`.",
                   "",
               ])
 
@@ -318,8 +318,8 @@ jobs:
 
               site_cold = statistics.median(item["total"] for item in cold_samples["Site"])
               cdn_cold = statistics.median(item["total"] for item in cold_samples["CDN"])
-              cdn_object_cache = [
-                  item["headers"].get("x-360-origin-cache-status", "not reported").upper()
+              cdn_origin_fill = [
+                  item["headers"].get("x-360-origin-fill-ms", "not reported").upper()
                   for item in cold_samples["CDN"]
               ]
               summary.extend([
@@ -327,7 +327,7 @@ jobs:
                   "| --- | ---: | ---: |",
                   f"| Median full download | {site_cold * 1000:.1f} ms | {cdn_cold * 1000:.1f} ms |",
                   "",
-                  f"**Neon subrequest cache during CDN edge-cache bypass:** {', '.join(cdn_object_cache)}.",
+                  f"**Neon origin fill time during CDN edge-cache bypass:** {', '.join(cdn_origin_fill)}.",
                   "The unique query bypasses the outer Worker cache; the Worker strips the query before fetching the Neon object.",
                   "",
                   f"**Content verification:** site and CDN responses matched source SHA-256 `{expected_hash}`.",

@@ -31,7 +31,7 @@ Successful assets use these cache policies:
 - Cloudflare Worker edge: `Cloudflare-CDN-Cache-Control: public, max-age=600, stale-while-revalidate=3600, stale-if-error=86400`
 - Neon subrequests: a separate Cloudflare cache with a 60-second TTL for successful objects, a 5-second TTL for missing objects, and no caching for server errors.
 
-The separate Neon fetch cache helps refill a Worker cache miss without repeatedly contacting Neon. Its short TTL limits stale-content exposure. Diagnostic response headers expose the Neon subrequest cache status without exposing credentials.
+The Worker is placed near the Neon Object Storage region (aws:us-east-2) to reduce origin round-trip time on cache fills. The edge cache remains near visitors, and the Worker only runs on a cache miss.
 
 ## Speed checks
 

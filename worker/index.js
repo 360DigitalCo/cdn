@@ -99,35 +99,21 @@ export default {
     }
 
     let originResponse;
+    const originStartedAt = performance.now();
 
     try {
       originResponse = await fetch(new Request(originUrl, {
         method: request.method,
         headers: originHeaders
-      }), {
-        cf: {
-          cacheEverything: true,
-          cacheTtlByStatus: {
-            "200-299": 60,
-            "404": 5,
-            "500-599": -1
-          }
-        }
-      });
+      }));
     } catch {
       return errorResponse("Bad gateway", 502);
     }
 
+    const originFillMs = performance.now() - originStartedAt;
     const cacheable = originResponse.ok || originResponse.status === 304;
     const headers = responseHeaders(originResponse.headers, cacheable, key);
-    headers.set(
-      "X-360-Origin-Cache-Status",
-      originResponse.headers.get("CF-Cache-Status") || "NOT-REPORTED"
-    );
-    headers.set(
-      "X-360-Origin-Cache-Age",
-      originResponse.headers.get("Age") || "0"
-    );
+    headers.set("X-360-Origin-Fill-Ms", originFillMs.toFixed(2));
 
     return new Response(originResponse.body, {
       status: originResponse.status,
