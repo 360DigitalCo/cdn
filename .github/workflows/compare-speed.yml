@@ -1,0 +1,144 @@
+name: Compare site and CDN speed
+
+on:
+  workflow_run:
+    workflows:
+      - Publish assets to Neon
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the published CDN commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+
+      - name: Compare the site and CDN
+        env:
+          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import statistics
+          import subprocess
+          import sys
+          from pathlib import PurePosixPath
+
+          sha = os.environ["PUBLISHED_SHA"]
+          changed = subprocess.run(
+              ["git", "diff", "--name-only", f"{sha}^", sha, "--", "assets"],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout.splitlines()
+
+          files = [
+              path for path in changed
+              if PurePosixPath(path).parent == PurePosixPath("assets")
+              and path.lower().endswith(".js")
+          ]
+
+          if not files:
+              print("No root-level JavaScript assets were changed in the published commit.")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write("No root-level JavaScript assets changed. Speed check skipped." + chr(10))
+              sys.exit(0)
+
+          def fetch_seconds(url):
+              result = subprocess.run(
+                  [
+                      "curl",
+                      "--silent",
+                      "--show-error",
+                      "--location",
+                      "--fail",
+                      "--compressed",
+                      "--connect-timeout", "10",
+                      "--max-time", "90",
+                      "--output", os.devnull,
+                      "--write-out", "%{time_total}|%{http_code}",
+                      url,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if result.returncode != 0:
+                  raise RuntimeError(
+                      f"Request failed for {url}: {result.stderr.strip() or result.returncode}"
+                  )
+
+              elapsed, status = result.stdout.strip().split("|")
+              if not status.startswith("2"):
+                  raise RuntimeError(f"{url} returned HTTP {status}")
+
+              return float(elapsed)
+
+          summary_lines = []
+          for path in files:
+              filename = PurePosixPath(path).name
+              urls = {
+                  "Site": f"https://360-search.com/assets/js/{filename}",
+                  "CDN": f"https://cdn.360-search.com/{filename}",
+              }
+
+              print(f"Checking {filename}")
+              for url in urls.values():
+                  fetch_seconds(url)
+
+              samples = {"Site": [], "CDN": []}
+              for sample in range(5):
+                  order = ("Site", "CDN") if sample % 2 == 0 else ("CDN", "Site")
+                  for label in order:
+                      samples[label].append(fetch_seconds(urls[label]))
+
+              site_median = statistics.median(samples["Site"])
+              cdn_median = statistics.median(samples["CDN"])
+              slower_time = max(site_median, cdn_median)
+              faster_time = min(site_median, cdn_median)
+              improvement = (
+                  (slower_time - faster_time) / slower_time * 100
+                  if slower_time
+                  else 0
+              )
+
+              if abs(site_median - cdn_median) / max(site_median, cdn_median, 1e-9) < 0.03:
+                  verdict = "Too close to call"
+              else:
+                  faster = "Site" if site_median < cdn_median else "CDN"
+                  verdict = f"{faster} was faster by {improvement:.1f}%"
+
+              print(
+                  f"{filename}: site {site_median:.3f}s, "
+                  f"CDN {cdn_median:.3f}s. {verdict}."
+              )
+              summary_lines.extend([
+                  f"### {filename}",
+                  "",
+                  "| Endpoint | Median download time |",
+                  "| --- | ---: |",
+                  f"| [360 site]({urls['Site']}) | {site_median:.3f}s |",
+                  f"| [360 CDN]({urls['CDN']}) | {cdn_median:.3f}s |",
+                  "",
+                  f"**Result:** {verdict}.",
+                  "",
+                  "Five measured downloads per endpoint after one warm-up request. "
+                  "Lower time is faster.",
+                  "",
+              ])
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(chr(10).join(summary_lines))
+          PY
