@@ -1,6 +1,8 @@
 # 360 CDN
 
-Static files are stored in Neon Object Storage and served through the Cloudflare Worker at:
+Static files are stored in Neon Object Storage and replicated to Cloudflare Workers Static Assets for edge delivery.
+
+Public base URL:
 
 `https://cdn.360-search.com/`
 
@@ -8,7 +10,8 @@ Static files are stored in Neon Object Storage and served through the Cloudflare
 
 1. Add the file to `assets/`.
 2. Commit and push to `main`.
-3. The GitHub Actions workflow uploads the contents of `assets/` to the Neon bucket root.
+3. The publisher uploads the file to Neon Object Storage.
+4. If `CLOUDFLARE_API_TOKEN` is configured, Wrangler deploys the same files as Cloudflare Static Assets.
 
 The folder name is not part of the public URL. For example:
 
@@ -17,27 +20,36 @@ The folder name is not part of the public URL. For example:
 | `assets/main.js` | `https://cdn.360-search.com/main.js` |
 | `assets/css/site.css` | `https://cdn.360-search.com/css/site.css` |
 
-You can also run the workflow manually from the Actions tab.
+## Delivery architecture
 
-## Edge delivery
+Cloudflare Workers Static Assets serves a matching file before the JavaScript Worker runs. That lets Cloudflare serve deployed assets from its own distributed asset network without a Worker-to-Neon request on each cache miss.
 
-The Cloudflare Worker source is in `worker/index.js`, with its settings in `wrangler.jsonc`.
+Neon remains the durable object-storage copy. The Worker continues to use Neon as a fallback for paths that are not part of the currently deployed static-asset manifest.
 
-Cloudflare Worker Cache is enabled and tiered. A Worker deployment starts with a clean Worker cache, so code or delivery-policy changes cannot keep serving a response produced by an older Worker version.
+Static asset response headers are configured in `assets/_headers`:
 
-Successful assets use these cache policies:
+- Browser cache: 60 seconds.
+- Cloudflare edge cache: 1 hour, with stale-while-revalidate for up to 24 hours.
+- Cross-origin script timing and CORS headers are enabled.
 
-- Browsers: `Cache-Control: public, max-age=60`
-- Cloudflare Worker edge: `Cloudflare-CDN-Cache-Control: public, max-age=600, stale-while-revalidate=3600, stale-if-error=86400`
-- Neon subrequests: a separate Cloudflare cache with a 60-second TTL for successful objects, a 5-second TTL for missing objects, and no caching for server errors.
-
-The Worker is placed near the Neon Object Storage region (aws:us-east-2) to reduce origin round-trip time on cache fills. The edge cache remains near visitors, and the Worker only runs on a cache miss.
+The static-asset deployment is versioned by Cloudflare. A new Worker deployment publishes the new asset manifest, while browser caching remains short to limit stale client copies.
 
 ## Speed checks
 
-The speed workflow runs after successful Neon publishing, can be started manually, and runs every hour. It only compares files that exist in both repositories with identical source bytes. It verifies the remote content, takes 21 alternating warm measurements, records DNS/TCP/TLS/TTFB/download timings, checks outer Worker-cache hits, measures unique-query requests that bypass the outer Worker cache, and optionally measures the direct Neon object endpoint for diagnosis.
+The comparison workflow:
+
+- Runs after a successful Neon publish and Cloudflare asset deployment.
+- Can be started manually for a particular root-level JavaScript file.
+- Runs every hour.
+- Verifies that the site and CDN response bodies match the current source SHA-256.
+- Takes 21 alternating warm measurements and reports DNS, TCP, TLS, TTFB, full download time, HTTP version, and edge-cache status.
+- Measures the Neon object endpoint separately for origin diagnostics and runs unique-query probes to inspect cold-path behavior.
+
+The GitHub Actions runner is one measurement location, not a worldwide synthetic network.
 
 ## GitHub configuration
+
+### Neon Object Storage
 
 Add these repository **Actions secrets**:
 
@@ -52,10 +64,21 @@ Add these repository **Actions variables**:
 | `NEON_S3_REGION` | `us-east-2` |
 | `NEON_S3_BUCKET` | `360-public-assets` |
 
-Use the Neon Object Storage credential values provided separately for the two secrets. Never put credentials in this repository or in an asset.
+### Cloudflare Static Assets
+
+Add the repository Actions secret:
+
+- `CLOUDFLARE_API_TOKEN`
+
+Create a Cloudflare API token for the `360DigitalCo` account with **Workers Scripts: Edit** access scoped to the existing `360-cdn` Worker. The custom domain is already configured, so the token does not need permission to change DNS or Worker routes.
+
+The account ID is already set in `wrangler.jsonc`.
+
+Without this token, Neon publishing still succeeds and the existing Worker continues serving assets from Neon. The direct static-asset deployment step is skipped.
 
 ## Notes
 
-- Files are uploaded to Neon, not served from GitHub Pages.
-- The upload is additive: removing a file from `assets/` does not automatically delete its Neon object.
-- The Worker is attached to the Cloudflare custom domain `cdn.360-search.com`.
+- Neon remains the durable object-storage copy.
+- Cloudflare Static Assets is the delivery replica used for matching files.
+- Removing a file from `assets/` does not automatically delete its Neon object.
+- The Worker remains attached to the Cloudflare custom domain `cdn.360-search.com`.
