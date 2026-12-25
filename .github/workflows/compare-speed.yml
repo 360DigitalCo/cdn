@@ -1,4 +1,4 @@
-name: Benchmark CDN delivery
+name: Compare GitHub Pages and CDN speed
 
 on:
   workflow_dispatch:
@@ -86,28 +86,31 @@ jobs:
               finally:
                   Path(header_path).unlink(missing_ok=True)
 
-          report = ["# CDN vs Neon benchmark", "", "Measurements are from this GitHub Actions runner.", ""]
+          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Measurements are from this GitHub Actions runner.", ""]
           for asset in assets:
               name = asset.name
               expected = hashlib.sha256(asset.read_bytes()).hexdigest()
-              urls = {"CDN": f"{CDN}/{name}", "Neon": f"{NEON}/{name}"}
+              urls = {"GitHub Pages": f"https://360-search.com/assets/js/{name}", "Cloudflare CDN": f"{CDN}/{name}", "Neon": f"{NEON}/{name}"}
               report.extend([f"## {name}", "", f"Expected SHA-256: `{expected}`", ""])
               with tempfile.TemporaryDirectory() as directory:
                   for label, url in urls.items():
-                      destination = Path(directory) / f"{label}.js"
+                      destination = Path(directory) / f"{label.replace(' ', '-')}.js"
                       first = request(url, destination)
                       actual = hashlib.sha256(destination.read_bytes()).hexdigest()
-                      if actual != expected:
+                      integrity = "PASS" if actual == expected else f"DIFF ({actual})"
+                      if label != "GitHub Pages" and actual != expected:
                           raise RuntimeError(f"{label} returned wrong bytes for {name}: {actual}")
                       report.append(
-                          f"- {label} integrity: PASS ({first['size']:,} bytes, HTTP 200, "
+                          f"- {label} integrity: {integrity} ({first['size']:,} bytes, HTTP 200, "
                           f"HTTP/{first['version']})"
                       )
 
-              labels = ["CDN", "Neon"]
+              labels = ["GitHub Pages", "Cloudflare CDN", "Neon"]
               samples = {label: [] for label in labels}
               for index in range(25):
-                  order = labels if index % 2 == 0 else list(reversed(labels))
+                  order = labels[index % 3:] + labels[:index % 3]
+                  if index % 2:
+                      order.reverse()
                   for label in order:
                       samples[label].append(request(urls[label]))
 
@@ -130,16 +133,16 @@ jobs:
                   for item in samples["CDN"]
               )
               report.extend([
-                  "| Median across 25 alternating warm requests | Cloudflare CDN | Neon origin |",
-                  "| --- | ---: | ---: |",
+                  "| Metric (median, 25 alternating requests) | GitHub Pages | Cloudflare CDN | Neon origin |",
+                  "| --- | ---: | ---: | ---: |",
                   *[
-                      f"| {label} | {medians['CDN'][label] * 1000:.1f} ms | {medians['Neon'][label] * 1000:.1f} ms |"
-                      for label in ("dns", "tcp", "tls", "ttfb", "total")
+                      f"| {key.upper()} | {medians['GitHub Pages'][key] * 1000:.1f} ms | {medians['Cloudflare CDN'][key] * 1000:.1f} ms | {medians['Neon'][key] * 1000:.1f} ms |"
+                      for key in ("dns", "tcp", "tls", "ttfb", "total")
                   ],
                   "",
-                  f"**Result:** {result}.",
+                  f"**Pages vs CDN:** {'Cloudflare CDN' if medians['Cloudflare CDN']['total'] < medians['GitHub Pages']['total'] else 'GitHub Pages'} is faster by {abs(medians['GitHub Pages']['total'] - medians['Cloudflare CDN']['total']) * 1000:.1f} ms.",
                   f"**Cloudflare cache:** {hit_count}/25 HIT responses.",
-                  f"**Cloudflare cache status (last sample):** `{samples['CDN'][-1]['headers'].get('cf-cache-status', 'not reported')}`.",
+                  f"**Cloudflare cache status (last sample):** {samples['Cloudflare CDN'][-1]['headers'].get('cf-cache-status', 'not reported')}.",
                   "",
                   "### Unique-query probes",
                   "",
