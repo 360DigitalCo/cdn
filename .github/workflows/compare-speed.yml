@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   compare:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out the published CDN commit
@@ -90,6 +90,8 @@ jobs:
                   if PurePosixPath(path).parent == PurePosixPath("assets")
                   and path.lower().endswith(".js")
               ]
+              if not candidates:
+                  candidates = [path.name for path in sorted(Path("assets").glob("*.js"))]
           else:
               candidates = [path.name for path in sorted(Path("assets").glob("*.js"))]
 
