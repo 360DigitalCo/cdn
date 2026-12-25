@@ -23,20 +23,19 @@ You can also run the workflow manually from the Actions tab.
 
 The Cloudflare Worker source is in `worker/index.js`, with its settings in `wrangler.jsonc`.
 
-Cloudflare Worker Cache is enabled with cross-version caching disabled. A Worker deployment therefore starts with a clean cache, so a code or delivery-policy change cannot keep serving a response produced by the previous Worker version.
+Cloudflare Worker Cache is enabled and tiered. A Worker deployment starts with a clean Worker cache, so code or delivery-policy changes cannot keep serving a response produced by an older Worker version.
 
 Successful assets use these cache policies:
 
 - Browsers: `Cache-Control: public, max-age=60`
-- Cloudflare edge: `Cloudflare-CDN-Cache-Control: public, max-age=600, stale-while-revalidate=3600, stale-if-error=86400`
+- Cloudflare Worker edge: `Cloudflare-CDN-Cache-Control: public, max-age=600, stale-while-revalidate=3600, stale-if-error=86400`
+- Neon subrequests: a separate Cloudflare cache with a 60-second TTL for successful objects, a 5-second TTL for missing objects, and no caching for server errors.
 
-The edge may serve an asset for ten minutes before refreshing it. Once stale, Cloudflare can serve it while refreshing in the background. The Worker also emits per-file cache tags for targeted cache operations. Errors and missing files are not cached.
-
-The `Timing-Allow-Origin: *` header allows pages on other origins to read detailed Resource Timing measurements for CDN assets.
+The separate Neon fetch cache helps refill a Worker cache miss without repeatedly contacting Neon. Its short TTL limits stale-content exposure. Diagnostic response headers expose the Neon subrequest cache status without exposing credentials.
 
 ## Speed checks
 
-The speed workflow runs after successful Neon publishing, can be started manually, and also runs every six hours. It only compares files that exist in both repositories with identical source bytes. It verifies the remote response bodies, warms both endpoints, then takes nine alternating measurements and reports median time-to-first-byte, total download time, protocol, edge-cache status, and cache-hit rate.
+The speed workflow runs after successful Neon publishing, can be started manually, and runs every hour. It only compares files that exist in both repositories with identical source bytes. It verifies the remote content, takes 21 alternating warm measurements, records DNS/TCP/TLS/TTFB/download timings, checks outer Worker-cache hits, measures unique-query requests that bypass the outer Worker cache, and optionally measures the direct Neon object endpoint for diagnosis.
 
 ## GitHub configuration
 

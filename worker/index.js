@@ -14,6 +14,9 @@ const SHARED_HEADERS = {
 function responseHeaders(originHeaders, cacheable, key) {
   const headers = new Headers(originHeaders);
 
+  headers.delete("CF-Cache-Status");
+  headers.delete("Age");
+
   for (const [name, value] of Object.entries(SHARED_HEADERS)) {
     headers.set(name, value);
   }
@@ -30,6 +33,16 @@ function responseHeaders(originHeaders, cacheable, key) {
   }
 
   return headers;
+}
+
+function errorResponse(message, status) {
+  return new Response(message, {
+    status,
+    headers: {
+      ...SHARED_HEADERS,
+      "Cache-Control": "no-store"
+    }
+  });
 }
 
 export default {
@@ -52,10 +65,7 @@ export default {
     try {
       key = decodeURIComponent(url.pathname);
     } catch {
-      return new Response("Bad request", {
-        status: 400,
-        headers: { ...SHARED_HEADERS, "Cache-Control": "no-store" }
-      });
+      return errorResponse("Bad request", 400);
     }
 
     while (key.startsWith("/")) {
@@ -68,10 +78,7 @@ export default {
       key.includes(String.fromCharCode(0)) ||
       key.split("/").some(part => part === "." || part === "..")
     ) {
-      return new Response("Not found", {
-        status: 404,
-        headers: { ...SHARED_HEADERS, "Cache-Control": "no-store" }
-      });
+      return errorResponse("Not found", 404);
     }
 
     const originUrl = new URL(ORIGIN);
@@ -97,16 +104,30 @@ export default {
       originResponse = await fetch(new Request(originUrl, {
         method: request.method,
         headers: originHeaders
-      }));
-    } catch {
-      return new Response("Bad gateway", {
-        status: 502,
-        headers: { ...SHARED_HEADERS, "Cache-Control": "no-store" }
+      }), {
+        cf: {
+          cacheEverything: true,
+          cacheTtlByStatus: {
+            "200-299": 60,
+            "404": 5,
+            "500-599": -1
+          }
+        }
       });
+    } catch {
+      return errorResponse("Bad gateway", 502);
     }
 
     const cacheable = originResponse.ok || originResponse.status === 304;
     const headers = responseHeaders(originResponse.headers, cacheable, key);
+    headers.set(
+      "X-360-Origin-Cache-Status",
+      originResponse.headers.get("CF-Cache-Status") || "NOT-REPORTED"
+    );
+    headers.set(
+      "X-360-Origin-Cache-Age",
+      originResponse.headers.get("Age") || "0"
+    );
 
     return new Response(originResponse.body, {
       status: originResponse.status,
