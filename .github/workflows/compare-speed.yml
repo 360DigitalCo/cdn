@@ -43,7 +43,7 @@ jobs:
 
           CDN = "https://cdn.360-search.com"
           NEON = "https://br-jolly-term-aynwidb9.storage.c-5.us-east-2.aws.neon.tech/360-public-assets"
-          assets = sorted(Path("assets").glob("*.js"))
+          assets = [Path("assets/ai.js")]
           if not assets:
               raise SystemExit("No root-level JavaScript assets found.")
 
