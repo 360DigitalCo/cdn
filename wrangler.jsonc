@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "360-cdn",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-25",
+  "workers_dev": false,
+  "cache": {
+    "enabled": true,
+    "cross_version_cache": false
+  }
+}

@@ -8,137 +8,299 @@ on:
       - completed
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "Optional root-level JavaScript filename to test"
+        required: false
+        type: string
+  schedule:
+    - cron: "17 */6 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/compare-speed.yml"
+      - "worker/**"
+      - "wrangler.jsonc"
 
 permissions:
   contents: read
 
+concurrency:
+  group: cdn-speed-monitor
+  cancel-in-progress: true
+
 jobs:
   compare:
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out the published CDN commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 2
 
-      - name: Compare the site and CDN
+      - name: Check out the 360 source
+        uses: actions/checkout@v5
+        with:
+          repository: 360DigitalCo/360
+          ref: master
+          path: origin
+          persist-credentials: false
+
+      - name: Verify assets and compare delivery speed
         env:
-          PUBLISHED_SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISHED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          REQUESTED_FILE: ${{ github.event.inputs.file || '' }}
         shell: bash
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
+          import hashlib
+          import json
           import os
+          import re
           import statistics
           import subprocess
-          import sys
-          from pathlib import PurePosixPath
+          import tempfile
+          from pathlib import Path, PurePosixPath
 
-          sha = os.environ["PUBLISHED_SHA"]
-          changed = subprocess.run(
-              ["git", "diff", "--name-only", f"{sha}^", sha, "--", "assets"],
-              check=True,
-              capture_output=True,
-              text=True,
-          ).stdout.splitlines()
+          event_name = os.environ["EVENT_NAME"]
+          published_sha = os.environ["PUBLISHED_SHA"]
+          requested_file = os.environ.get("REQUESTED_FILE", "").strip()
 
-          files = [
-              path for path in changed
-              if PurePosixPath(path).parent == PurePosixPath("assets")
-              and path.lower().endswith(".js")
-          ]
-
-          if not files:
-              print("No root-level JavaScript assets were changed in the published commit.")
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  summary.write("No root-level JavaScript assets changed. Speed check skipped." + chr(10))
-              sys.exit(0)
-
-          def fetch_seconds(url):
-              result = subprocess.run(
-                  [
-                      "curl",
-                      "--silent",
-                      "--show-error",
-                      "--location",
-                      "--fail",
-                      "--compressed",
-                      "--connect-timeout", "10",
-                      "--max-time", "90",
-                      "--output", os.devnull,
-                      "--write-out", "%{time_total}|%{http_code}",
-                      url,
-                  ],
+          if requested_file:
+              if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*[.]js", requested_file) or ".." in requested_file:
+                  raise SystemExit("Enter a plain JavaScript filename such as ai.js.")
+              candidates = [requested_file]
+          elif event_name == "workflow_run":
+              changed = subprocess.run(
+                  ["git", "diff", "--name-only", f"{published_sha}^", published_sha, "--", "assets"],
+                  check=True,
                   capture_output=True,
                   text=True,
+              ).stdout.splitlines()
+              candidates = [
+                  PurePosixPath(path).name
+                  for path in changed
+                  if PurePosixPath(path).parent == PurePosixPath("assets")
+                  and path.lower().endswith(".js")
+              ]
+          else:
+              candidates = [path.name for path in sorted(Path("assets").glob("*.js"))]
+
+          files = []
+          skipped = []
+
+          for filename in dict.fromkeys(candidates):
+              cdn_file = Path("assets") / filename
+              source_file = Path("origin/assets/js") / filename
+
+              if not cdn_file.is_file() or not source_file.is_file():
+                  skipped.append(f"{filename}: no matching file in both repositories")
+                  continue
+
+              cdn_hash = hashlib.sha256(cdn_file.read_bytes()).hexdigest()
+              source_hash = hashlib.sha256(source_file.read_bytes()).hexdigest()
+
+              if cdn_hash != source_hash:
+                  skipped.append(f"{filename}: CDN repository copy differs from the current 360 source")
+                  continue
+
+              files.append((filename, cdn_file, source_file, cdn_hash))
+
+          summary_lines = [
+              "# 360 CDN speed check",
+              "",
+              f"Triggered by: `{event_name}`",
+              "",
+          ]
+
+          if skipped:
+              summary_lines.extend(["## Skipped", ""])
+              summary_lines.extend(f"- {item}" for item in skipped)
+              summary_lines.append("")
+
+          if not files:
+              summary_lines.extend([
+                  "No root-level JavaScript asset currently matches byte-for-byte in both repositories.",
+                  "No speed comparison was run.",
+                  "",
+              ])
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write("\n".join(summary_lines))
+              print("\n".join(summary_lines))
+              raise SystemExit(0)
+
+          def parse_headers(path):
+              text = Path(path).read_text(encoding="iso-8859-1")
+              blocks = re.split(r"\r?\n\r?\n", text)
+              final_block = next(
+                  (block for block in reversed(blocks) if block.startswith("HTTP/")),
+                  "",
               )
-              if result.returncode != 0:
-                  raise RuntimeError(
-                      f"Request failed for {url}: {result.stderr.strip() or result.returncode}"
-                  )
+              headers = {}
+              for line in final_block.splitlines()[1:]:
+                  if ":" in line:
+                      name, value = line.split(":", 1)
+                      headers[name.strip().lower()] = value.strip()
+              return headers
 
-              elapsed, status = result.stdout.strip().split("|")
-              if not status.startswith("2"):
-                  raise RuntimeError(f"{url} returned HTTP {status}")
+          def request(url, body_path=None):
+              with tempfile.NamedTemporaryFile(prefix="cdn-headers-", delete=False) as header_file:
+                  header_path = header_file.name
 
-              return float(elapsed)
+              output_path = str(body_path) if body_path else os.devnull
+              command = [
+                  "curl",
+                  "--silent",
+                  "--show-error",
+                  "--location",
+                  "--fail",
+                  "--compressed",
+                  "--connect-timeout", "10",
+                  "--max-time", "90",
+                  "--dump-header", header_path,
+                  "--output", output_path,
+                  "--write-out",
+                  "%{http_code}|%{time_namelookup}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{size_download}|%{remote_ip}|%{http_version}",
+                  url,
+              ]
 
-          summary_lines = []
-          for path in files:
-              filename = PurePosixPath(path).name
+              try:
+                  result = subprocess.run(command, capture_output=True, text=True)
+                  if result.returncode != 0:
+                      raise RuntimeError(
+                          f"Request failed for {url}: {result.stderr.strip() or result.returncode}"
+                      )
+
+                  values = result.stdout.strip().split("|")
+                  if len(values) != 9:
+                      raise RuntimeError(f"Unexpected curl metrics for {url}: {result.stdout!r}")
+
+                  status, dns, connect, tls, ttfb, total, size, remote_ip, http_version = values
+                  if not status.startswith("2"):
+                      raise RuntimeError(f"{url} returned HTTP {status}")
+
+                  return {
+                      "status": int(status),
+                      "dns": float(dns),
+                      "connect": float(connect),
+                      "tls": float(tls),
+                      "ttfb": float(ttfb),
+                      "total": float(total),
+                      "size": int(float(size)),
+                      "remote_ip": remote_ip,
+                      "http_version": http_version,
+                      "headers": parse_headers(header_path),
+                  }
+              finally:
+                  try:
+                      os.unlink(header_path)
+                  except FileNotFoundError:
+                      pass
+
+          for filename, cdn_file, source_file, expected_hash in files:
               urls = {
                   "Site": f"https://360-search.com/assets/js/{filename}",
                   "CDN": f"https://cdn.360-search.com/{filename}",
               }
 
               print(f"Checking {filename}")
-              for url in urls.values():
-                  fetch_seconds(url)
+              summary_lines.extend([f"## {filename}", ""])
+
+              with tempfile.TemporaryDirectory(prefix="cdn-verify-") as temp_dir:
+                  downloads = {}
+                  for label, url in urls.items():
+                      body_path = Path(temp_dir) / f"{label.lower()}.js"
+                      response = request(url, body_path)
+                      body_hash = hashlib.sha256(body_path.read_bytes()).hexdigest()
+                      downloads[label] = (response, body_hash)
+
+                      if body_hash != expected_hash:
+                          raise RuntimeError(
+                              f"{label} served stale or different content for {filename}. "
+                              f"Expected {expected_hash}, received {body_hash}."
+                          )
+
+              warmups = {}
+              for label in ("Site", "CDN"):
+                  warmups[label] = request(urls[label])
 
               samples = {"Site": [], "CDN": []}
-              for sample in range(5):
-                  order = ("Site", "CDN") if sample % 2 == 0 else ("CDN", "Site")
+              for sample_number in range(9):
+                  order = ("Site", "CDN") if sample_number % 2 == 0 else ("CDN", "Site")
                   for label in order:
-                      samples[label].append(fetch_seconds(urls[label]))
+                      samples[label].append(request(urls[label]))
 
-              site_median = statistics.median(samples["Site"])
-              cdn_median = statistics.median(samples["CDN"])
-              slower_time = max(site_median, cdn_median)
-              faster_time = min(site_median, cdn_median)
-              improvement = (
-                  (slower_time - faster_time) / slower_time * 100
-                  if slower_time
-                  else 0
-              )
+              site_total = statistics.median(item["total"] for item in samples["Site"])
+              cdn_total = statistics.median(item["total"] for item in samples["CDN"])
+              site_ttfb = statistics.median(item["ttfb"] for item in samples["Site"])
+              cdn_ttfb = statistics.median(item["ttfb"] for item in samples["CDN"])
 
-              if abs(site_median - cdn_median) / max(site_median, cdn_median, 1e-9) < 0.03:
-                  verdict = "Too close to call"
+              if site_total > 0:
+                  improvement = (site_total - cdn_total) / site_total * 100
               else:
-                  faster = "Site" if site_median < cdn_median else "CDN"
-                  verdict = f"{faster} was faster by {improvement:.1f}%"
+                  improvement = 0
 
+              if abs(improvement) < 3:
+                  verdict = "Effectively even"
+              elif improvement > 0:
+                  verdict = f"CDN is {improvement:.1f}% faster"
+              else:
+                  verdict = f"CDN is {abs(improvement):.1f}% slower"
+
+              cache_statuses = [
+                  item["headers"].get("cf-cache-status", "not reported").upper()
+                  for item in samples["CDN"]
+              ]
+              hit_count = sum(status == "HIT" for status in cache_statuses)
+              cache_hit_rate = hit_count / len(cache_statuses) * 100
+
+              site_last = samples["Site"][-1]
+              cdn_last = samples["CDN"][-1]
               print(
-                  f"{filename}: site {site_median:.3f}s, "
-                  f"CDN {cdn_median:.3f}s. {verdict}."
+                  f"{filename}: site median {site_total:.3f}s, CDN median {cdn_total:.3f}s; "
+                  f"site TTFB {site_ttfb:.3f}s, CDN TTFB {cdn_ttfb:.3f}s; "
+                  f"CDN cache HIT {hit_count}/9. {verdict}."
               )
+
               summary_lines.extend([
-                  f"### {filename}",
-                  "",
-                  "| Endpoint | Median download time |",
-                  "| --- | ---: |",
-                  f"| [360 site]({urls['Site']}) | {site_median:.3f}s |",
-                  f"| [360 CDN]({urls['CDN']}) | {cdn_median:.3f}s |",
+                  "| Measure | 360 site | 360 CDN |",
+                  "| --- | ---: | ---: |",
+                  f"| Median TTFB | {site_ttfb * 1000:.1f} ms | {cdn_ttfb * 1000:.1f} ms |",
+                  f"| Median full download | {site_total * 1000:.1f} ms | {cdn_total * 1000:.1f} ms |",
+                  f"| HTTP version | {site_last['http_version']} | {cdn_last['http_version']} |",
+                  f"| Remote IP | `{site_last['remote_ip']}` | `{cdn_last['remote_ip']}` |",
                   "",
                   f"**Result:** {verdict}.",
                   "",
-                  "Five measured downloads per endpoint after one warm-up request. "
-                  "Lower time is faster.",
+                  f"**CDN cache:** {hit_count}/9 HIT responses ({cache_hit_rate:.0f}%). "
+                  f"First warm-up: {warmups['CDN']['headers'].get('cf-cache-status', 'not reported')}; "
+                  f"second measurement: {samples['CDN'][0]['headers'].get('cf-cache-status', 'not reported')}.",
+                  "",
+                  f"**Content verification:** both remote responses matched the current source SHA-256 `{expected_hash}`.",
+                  "",
+                  f"**Response headers:** CDN `Cache-Control: {cdn_last['headers'].get('cache-control', 'not reported')}`; "
+                  f"`Content-Encoding: {cdn_last['headers'].get('content-encoding', 'identity')}`; "
+                  f"`Age: {cdn_last['headers'].get('age', 'not reported')}`.",
+                  "",
+                  "Nine alternating measurements after content verification and one warm-up per endpoint. "
+                  "Lower TTFB and total time are better.",
                   "",
               ])
 
+              if hit_count < 7:
+                  summary_lines.append(
+                      "Warning: fewer than 7 of 9 measured CDN requests reported a cache HIT."
+                  )
+                  summary_lines.append("")
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(chr(10).join(summary_lines))
+              summary.write("\n".join(summary_lines))
+
+          print("\n".join(summary_lines))
           PY
