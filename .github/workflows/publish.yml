@@ -1,0 +1,55 @@
+name: Publish assets to Neon
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "assets/**"
+      - ".github/workflows/publish.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-cdn-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS CLI for Neon Object Storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.NEON_S3_REGION }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          aws configure set default.s3.addressing_style path
+
+      - name: Upload assets to Neon
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.NEON_S3_REGION }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          NEON_S3_ENDPOINT: ${{ vars.NEON_S3_ENDPOINT }}
+          NEON_S3_BUCKET: ${{ vars.NEON_S3_BUCKET }}
+        run: |
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          test -n "$NEON_S3_ENDPOINT"
+          test -n "$NEON_S3_BUCKET"
+          test -n "$AWS_DEFAULT_REGION"
+
+          aws s3 sync assets/ "s3://${NEON_S3_BUCKET}/" \
+            --endpoint-url "$NEON_S3_ENDPOINT" \
+            --region "$AWS_DEFAULT_REGION" \
+            --cache-control "public, max-age=60" \
+            --no-progress \
+            --only-show-errors
