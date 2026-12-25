@@ -130,7 +130,7 @@ jobs:
 
               hit_count = sum(
                   item["headers"].get("cf-cache-status", "").upper() == "HIT"
-                  for item in samples["CDN"]
+                  for item in samples["Cloudflare CDN"]
               )
               report.extend([
                   "| Metric (median, 25 alternating requests) | GitHub Pages | Cloudflare CDN | Neon origin |",
