@@ -13,7 +13,7 @@
   },
   "account_id": "4a42b1cca46d1d911e3df047cc510b30",
   "assets": {
-    "directory": "./assets",
+    "directory": "./dist",
     "run_worker_first": false
   }
 }
