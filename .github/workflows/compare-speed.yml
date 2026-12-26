@@ -62,7 +62,7 @@ jobs:
               with tempfile.NamedTemporaryFile(delete=False) as header:
                   header_path = header.name
               command = [
-                  "curl", "--silent", "--show-error", "--location", "--fail",
+                  "curl", "--silent", "--show-error", "--location", "--fail", "--compressed",
                   "--connect-timeout", "10", "--max-time", "90",
                   "--dump-header", header_path, "--output", str(output) if output else "/dev/null",
                   "--write-out",
@@ -86,7 +86,7 @@ jobs:
               finally:
                   Path(header_path).unlink(missing_ok=True)
 
-          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Measurements are from this GitHub Actions runner.", ""]
+          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Measurements use browser-style compression negotiation and are from this GitHub Actions runner.", ""]
           for asset in assets:
               name = asset.name
               expected = hashlib.sha256(asset.read_bytes()).hexdigest()
@@ -102,7 +102,9 @@ jobs:
                           raise RuntimeError(f"{label} returned wrong bytes for {name}: {actual}")
                       report.append(
                           f"- {label} integrity: {integrity} ({first['size']:,} bytes, HTTP 200, "
-                          f"HTTP/{first['version']})"
+                          f"HTTP/{first['version']}, encoding={first['headers'].get('content-encoding', 'identity')}, "
+                  f"cache={first['headers'].get('cf-cache-status', 'n/a')}, "
+                  f"origin-fill={first['headers'].get('x-360-origin-fill-ms', 'n/a')} ms)"
                       )
 
               labels = ["GitHub Pages", "Cloudflare CDN", "Neon"]
