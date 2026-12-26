@@ -1,4 +1,5 @@
 # Browser cache matches GitHub Pages; the edge keeps a longer copy.
+# ai.js uses gzip because its measured payload is smaller than Zstandard.
 /*
   Access-Control-Allow-Origin: *
   Timing-Allow-Origin: *
