@@ -4,6 +4,10 @@
   "main": "worker/index.js",
   "compatibility_date": "2026-12-25",
   "workers_dev": false,
+  "cache": {
+    "enabled": true,
+    "cross_version_cache": false
+  },
   "account_id": "4a42b1cca46d1d911e3df047cc510b30",
   "assets": {
     "directory": "./assets",
