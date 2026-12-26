@@ -149,7 +149,7 @@ jobs:
               try:
                   for label in labels:
                       persistent_request(clients[label], urls[label])
-                  for index in range(25):
+                  for index in range(51):
                       order = labels[index % 3:] + labels[:index % 3]
                       if index % 2:
                           order.reverse()
@@ -171,7 +171,7 @@ jobs:
                   for item in samples["Cloudflare CDN"]
               )
               report.extend([
-                  "| Metric (median, 25 alternating requests, persistent HTTP/2) | GitHub Pages | Cloudflare CDN | Neon origin |",
+                  "| Metric (median, 51 alternating requests, persistent HTTP/2) | GitHub Pages | Cloudflare CDN | Neon origin |",
                   "| --- | ---: | ---: | ---: |",
                   *[
                       f"| {key.upper()} | {medians['GitHub Pages'][key] * 1000:.1f} ms | {medians['Cloudflare CDN'][key] * 1000:.1f} ms | {medians['Neon'][key] * 1000:.1f} ms |"
