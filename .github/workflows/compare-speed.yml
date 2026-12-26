@@ -96,7 +96,7 @@ jobs:
               finally:
                   Path(header_path).unlink(missing_ok=True)
 
-          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Warm measurements reuse persistent HTTP/2 connections and use gzip on both endpoints. Cold probes use fresh connections.", ""]
+          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "The CDN serves precompressed gzip for ai.js. Warm measurements reuse persistent HTTP/2 connections and use gzip on both endpoints. Cold probes use fresh connections.", ""]
           for asset in assets:
               name = asset.name
               expected = hashlib.sha256(asset.read_bytes()).hexdigest()
@@ -106,7 +106,6 @@ jobs:
                   for label, url in urls.items():
                       destination = Path(directory) / f"{label.replace(' ', '-')}.js"
                       first = request(url, destination)
-                      print(f"{label} response headers: {first['headers']}")
                       actual = hashlib.sha256(destination.read_bytes()).hexdigest()
                       integrity = "PASS" if actual == expected else f"DIFF ({actual})"
                       if label != "GitHub Pages" and actual != expected:
