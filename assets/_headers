@@ -3,5 +3,5 @@
   Timing-Allow-Origin: *
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
-  Cache-Control: public, max-age=60
-  Cloudflare-CDN-Cache-Control: public, max-age=3600, stale-while-revalidate=86400, stale-if-error=86400
+  Cache-Control: public, max-age=7200
+  Cloudflare-CDN-Cache-Control: public, max-age=86400, stale-while-revalidate=604800, stale-if-error=604800
