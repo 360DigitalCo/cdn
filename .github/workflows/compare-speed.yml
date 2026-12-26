@@ -106,6 +106,7 @@ jobs:
                   for label, url in urls.items():
                       destination = Path(directory) / f"{label.replace(' ', '-')}.js"
                       first = request(url, destination)
+                      print(f"{label} response headers: {first['headers']}")
                       actual = hashlib.sha256(destination.read_bytes()).hexdigest()
                       integrity = "PASS" if actual == expected else f"DIFF ({actual})"
                       if label != "GitHub Pages" and actual != expected:
