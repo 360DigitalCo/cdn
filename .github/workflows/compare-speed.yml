@@ -31,8 +31,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m pip install --disable-pip-version-check 'httpx[http2]'
           python3 - <<'PY'
           import hashlib
+          import time
+          import httpx
           import re
           import statistics
           import subprocess
@@ -86,7 +89,7 @@ jobs:
               finally:
                   Path(header_path).unlink(missing_ok=True)
 
-          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Measurements use gzip-only compression to compare like-for-like and are from this GitHub Actions runner.", ""]
+          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Warm measurements reuse persistent HTTP/2 connections and use gzip on both endpoints. Cold probes use fresh connections.", ""]
           for asset in assets:
               name = asset.name
               expected = hashlib.sha256(asset.read_bytes()).hexdigest()
@@ -109,17 +112,49 @@ jobs:
 
               labels = ["GitHub Pages", "Cloudflare CDN", "Neon"]
               samples = {label: [] for label in labels}
-              for index in range(25):
-                  order = labels[index % 3:] + labels[:index % 3]
-                  if index % 2:
-                      order.reverse()
-                  for label in order:
-                      samples[label].append(request(urls[label]))
+              clients = {
+                  label: httpx.Client(
+                      http2=True,
+                      trust_env=False,
+                      headers={"Accept-Encoding": "gzip"},
+                      timeout=30.0,
+                  )
+                  for label in labels
+              }
+
+              def persistent_request(client, url):
+                  started = time.perf_counter()
+                  with client.stream("GET", url) as response:
+                      ttfb = time.perf_counter() - started
+                      body = b"".join(response.iter_bytes())
+                      total = time.perf_counter() - started
+                      if response.status_code != 200:
+                          raise RuntimeError(f"{url} returned HTTP {response.status_code}")
+                      return {
+                          "ttfb": ttfb,
+                          "total": total,
+                          "size": len(body),
+                          "version": response.http_version,
+                          "headers": dict(response.headers),
+                      }
+
+              try:
+                  for label in labels:
+                      persistent_request(clients[label], urls[label])
+                  for index in range(25):
+                      order = labels[index % 3:] + labels[:index % 3]
+                      if index % 2:
+                          order.reverse()
+                      for label in order:
+                          samples[label].append(persistent_request(clients[label], urls[label]))
+              finally:
+                  for client in clients.values():
+                      client.close()
 
               medians = {
                   label: {
                       key: statistics.median(item[key] for item in values)
-                      for key in ("dns", "tcp", "tls", "ttfb", "total")
+                      for key in ("ttfb", "total")
                   }
                   for label, values in samples.items()
               }
@@ -128,11 +163,11 @@ jobs:
                   for item in samples["Cloudflare CDN"]
               )
               report.extend([
-                  "| Metric (median, 25 alternating requests) | GitHub Pages | Cloudflare CDN | Neon origin |",
+                  "| Metric (median, 25 alternating requests, persistent HTTP/2) | GitHub Pages | Cloudflare CDN | Neon origin |",
                   "| --- | ---: | ---: | ---: |",
                   *[
                       f"| {key.upper()} | {medians['GitHub Pages'][key] * 1000:.1f} ms | {medians['Cloudflare CDN'][key] * 1000:.1f} ms | {medians['Neon'][key] * 1000:.1f} ms |"
-                      for key in ("dns", "tcp", "tls", "ttfb", "total")
+                      for key in ("ttfb", "total")
                   ],
                   "",
                   f"**Pages vs CDN:** {'Cloudflare CDN' if medians['Cloudflare CDN']['total'] < medians['GitHub Pages']['total'] else 'GitHub Pages'} is faster by {abs(medians['GitHub Pages']['total'] - medians['Cloudflare CDN']['total']) * 1000:.1f} ms.",
