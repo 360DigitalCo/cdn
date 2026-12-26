@@ -8,9 +8,6 @@
     "enabled": true,
     "cross_version_cache": false
   },
-  "placement": {
-    "region": "aws:us-east-2"
-  },
   "account_id": "4a42b1cca46d1d911e3df047cc510b30",
   "assets": {
     "directory": "./assets",

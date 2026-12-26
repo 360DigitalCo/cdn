@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - "assets/**"
+      - "wrangler.jsonc"
+      - "worker/**"
+      - ".github/workflows/publish.yml"
   workflow_dispatch:
 
 permissions:

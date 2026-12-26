@@ -96,7 +96,7 @@ jobs:
               finally:
                   Path(header_path).unlink(missing_ok=True)
 
-          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "The CDN serves precompressed gzip for ai.js. Warm measurements reuse persistent HTTP/2 connections and use gzip on both endpoints. Cold probes use fresh connections.", ""]
+          report = ["# GitHub Pages vs Cloudflare CDN benchmark", "", "Warm measurements reuse persistent HTTP/2 connections and use gzip on both endpoints. Cold probes use fresh connections.", ""]
           for asset in assets:
               name = asset.name
               expected = hashlib.sha256(asset.read_bytes()).hexdigest()
@@ -182,6 +182,7 @@ jobs:
                   f"**Cloudflare cache:** {hit_count}/25 HIT responses.",
                   f"**Cloudflare cache status (last sample):** {samples['Cloudflare CDN'][-1]['headers'].get('cf-cache-status', 'not reported')}.",
                   f"**Cloudflare POPs:** Pages {samples['GitHub Pages'][-1]['headers'].get('cf-ray', 'not reported')}; CDN {samples['Cloudflare CDN'][-1]['headers'].get('cf-ray', 'not reported')}.",
+                  f"**Worker placement:** {samples['Cloudflare CDN'][-1]['headers'].get('cf-placement', 'not reported')}.",
                   "",
                   "### Unique-query probes",
                   "",
