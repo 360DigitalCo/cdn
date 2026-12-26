@@ -62,7 +62,7 @@ jobs:
               with tempfile.NamedTemporaryFile(delete=False) as header:
                   header_path = header.name
               command = [
-                  "curl", "--silent", "--show-error", "--location", "--fail", "--compressed",
+                  "curl", "--silent", "--show-error", "--location", "--fail", "--compressed", "--header", "Accept-Encoding: br, gzip",
                   "--connect-timeout", "10", "--max-time", "90",
                   "--dump-header", header_path, "--output", str(output) if output else "/dev/null",
                   "--write-out",
