@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --disable-pip-version-check 'httpx[http2]'
+          python3 -m pip install --disable-pip-version-check 'httpx[http2]' brotli zstandard
           curl -V
           python3 - <<'PY'
           import hashlib
@@ -124,7 +124,7 @@ jobs:
                   label: httpx.Client(
                       http2=True,
                       trust_env=False,
-                      headers={"Accept-Encoding": "gzip"},
+                      headers={"Accept-Encoding": "gzip, deflate, br, zstd"},
                       timeout=30.0,
                   )
                   for label in labels
@@ -181,6 +181,7 @@ jobs:
                   f"**Pages vs CDN:** {'Cloudflare CDN' if medians['Cloudflare CDN']['total'] < medians['GitHub Pages']['total'] else 'GitHub Pages'} is faster by {abs(medians['GitHub Pages']['total'] - medians['Cloudflare CDN']['total']) * 1000:.1f} ms.",
                   f"**Cloudflare cache:** {hit_count}/25 HIT responses.",
                   f"**Cloudflare cache status (last sample):** {samples['Cloudflare CDN'][-1]['headers'].get('cf-cache-status', 'not reported')}.",
+                  f"**Negotiated encoding:** Pages {samples['GitHub Pages'][-1]['headers'].get('content-encoding', 'identity')}; CDN {samples['Cloudflare CDN'][-1]['headers'].get('content-encoding', 'identity')}.",
                   f"**Cloudflare POPs:** Pages {samples['GitHub Pages'][-1]['headers'].get('cf-ray', 'not reported')}; CDN {samples['Cloudflare CDN'][-1]['headers'].get('cf-ray', 'not reported')}.",
                   f"**Worker placement:** {samples['Cloudflare CDN'][-1]['headers'].get('cf-placement', 'not reported')}.",
                   "",
